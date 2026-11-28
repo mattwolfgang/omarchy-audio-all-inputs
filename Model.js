@@ -284,6 +284,15 @@ function parseBoolSetting(value, fallback) {
   return !!fallback
 }
 
+function resolveLocalPath(url) {
+  var text = String(url || "").replace(/^(?:file|qs):\/\//i, "")
+  try {
+    return decodeURIComponent(text)
+  } catch (e) {
+    return text
+  }
+}
+
 function parseSourceMeta(raw) {
   var text = String(raw || "").trim()
   if (!text || text.length > 1048576) return {}
@@ -397,6 +406,7 @@ if (typeof module !== "undefined") {
     streamRepresentsPlayer: streamRepresentsPlayer,
     isUntypedSource: isUntypedSource,
     parseBoolSetting: parseBoolSetting,
+    resolveLocalPath: resolveLocalPath,
     parseSourceMeta: parseSourceMeta,
     parseActionResult: parseActionResult,
     sourceMetaFor: sourceMetaFor,

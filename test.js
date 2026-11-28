@@ -15,6 +15,11 @@ assert.equal(audio.parseBoolSetting(undefined, true), true)
 assert.equal(audio.parseBoolSetting(null, false), false)
 assert.equal(audio.parseBoolSetting('unexpected', true), true)
 
+// Local script URL resolver strips both file:// and qs:// schemes.
+assert.equal(audio.resolveLocalPath('file:///home/matt/plugin/audio-input-ctl.py'), '/home/matt/plugin/audio-input-ctl.py')
+assert.equal(audio.resolveLocalPath('qs:///home/matt/plugin/audio-input-ctl.py'), '/home/matt/plugin/audio-input-ctl.py')
+assert.equal(audio.resolveLocalPath('file:///home/matt/my%20plugin/audio-input-ctl.py'), '/home/matt/my plugin/audio-input-ctl.py')
+
 // Port availability filtering: hidden by default, kept when includeUnavailable is true.
 const mic = { name: 'alsa_input.mic' }
 const headset = { name: 'alsa_input.headset' }

@@ -77,7 +77,7 @@ Panel {
   property string inputActionHint: ""
   property string inputActionHintSource: ""
   property string pendingActionSource: ""
-  readonly property string inputCtlScript: decodeURIComponent(String(Qt.resolvedUrl("audio-input-ctl.py")).replace(/^file:\/\//, ""))
+  readonly property string inputCtlScript: Model.resolveLocalPath(Qt.resolvedUrl("audio-input-ctl.py"))
 
   // Identify true playback streams without reading node.properties here:
   // PwNode.properties is invalid until the node is bound, and reading it while
