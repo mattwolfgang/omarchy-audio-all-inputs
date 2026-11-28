@@ -1,6 +1,8 @@
 import importlib.util
 import pathlib
+import sys
 import unittest
+from unittest import mock
 
 _SPEC = importlib.util.spec_from_file_location(
     "audio_input_ctl", pathlib.Path(__file__).with_name("audio-input-ctl.py")
@@ -101,6 +103,33 @@ class AudioInputCtlTests(unittest.TestCase):
         for bad in ["", "foo bar", "foo;rm -rf /", "$(whoami)", "a" * 300]:
             with self.assertRaises(ValueError):
                 ctl.validate_source_name(bad)
+
+    def test_set_input_mode_propagates_boost_failure(self):
+        fake_info = {
+            "alsa_input.headset": {
+                "lineInKind": "rt711-gain",
+                "cardIndex": 0,
+            }
+        }
+        with mock.patch.object(ctl, "inspect_sources", return_value=fake_info):
+            with mock.patch.object(
+                ctl,
+                "run_cmd",
+                side_effect=[(1, "", "boost write failed"), (0, "", "")],
+            ):
+                res = ctl.set_input_mode("alsa_input.headset", "line")
+        self.assertFalse(res["ok"])
+        self.assertIn("boost write failed", res["error"])
+
+    def test_run_cmd_enforces_output_limit(self):
+        rc, out, err = ctl.run_cmd(
+            [sys.executable, "-c", "print('x' * 5000)"],
+            timeout=2.0,
+            max_bytes=1024,
+        )
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(out, "")
+        self.assertIn("exceeded 1024 byte limit", err)
 
 
 if __name__ == "__main__":

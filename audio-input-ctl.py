@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import selectors
 import subprocess
 import sys
 import time
@@ -28,21 +29,76 @@ RT711_LINE_MAX_VOL = 27
 RT711_MIC_BOOST_DEFAULT = 0
 
 
-def run_cmd(args: list[str], timeout: float = CMD_TIMEOUT_SEC) -> tuple[int, str, str]:
+def run_cmd(
+    args: list[str],
+    timeout: float = CMD_TIMEOUT_SEC,
+    max_bytes: int = MAX_OUTPUT_BYTES,
+) -> tuple[int, str, str]:
     env = os.environ.copy()
     env["LC_ALL"] = "C"
     try:
-        proc = subprocess.run(
+        proc = subprocess.Popen(
             args,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             env=env,
-            check=False,
         )
-        return proc.returncode, proc.stdout[:MAX_OUTPUT_BYTES], proc.stderr[:MAX_OUTPUT_BYTES]
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except OSError as exc:
         return 1, "", str(exc)
+
+    assert proc.stdout is not None and proc.stderr is not None
+    sel = selectors.DefaultSelector()
+    buffers: dict[str, bytearray] = {"stdout": bytearray(), "stderr": bytearray()}
+    sel.register(proc.stdout, selectors.EVENT_READ, "stdout")
+    sel.register(proc.stderr, selectors.EVENT_READ, "stderr")
+
+    deadline = time.monotonic() + timeout
+    error_msg = ""
+
+    try:
+        while sel.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                error_msg = "Command timed out"
+                break
+            events = sel.select(timeout=remaining)
+            if not events:
+                error_msg = "Command timed out"
+                break
+            for key, _ in events:
+                stream_name = str(key.data)
+                chunk = os.read(key.fd, 8192)
+                if not chunk:
+                    sel.unregister(key.fileobj)
+                    continue
+                buf = buffers[stream_name]
+                if len(buf) + len(chunk) > max_bytes:
+                    error_msg = f"Command {stream_name} exceeded {max_bytes} byte limit"
+                    break
+                buf.extend(chunk)
+            if error_msg:
+                break
+
+        if error_msg:
+            proc.kill()
+            proc.wait(timeout=1.0)
+            return 1, "", error_msg
+
+        remaining = max(0.05, deadline - time.monotonic())
+        rc = proc.wait(timeout=remaining)
+        return (
+            rc,
+            buffers["stdout"].decode("utf-8", errors="replace"),
+            buffers["stderr"].decode("utf-8", errors="replace"),
+        )
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=1.0)
+        return 1, "", "Command timed out"
+    finally:
+        sel.close()
+        proc.stdout.close()
+        proc.stderr.close()
 
 
 def parse_pactl_cards(text: str) -> dict[str, dict[str, Any]]:
@@ -404,20 +460,21 @@ def set_input_mode(source_name: str, mode: str) -> dict[str, Any]:
 
     if kind == "rt711-gain" and info.get("cardIndex") is not None:
         card = str(info["cardIndex"])
-        if mode == "line":
-            run_cmd(["amixer", "-c", card, "cset", "name=rt711 FU15 Gain Volume", "0"])
-            rc, _, err = run_cmd(
-                ["amixer", "-c", card, "cset", "name=rt711 FU0F Capture Volume", str(RT711_LINE_CAPTURE_VOL)]
-            )
-        else:
-            run_cmd(
-                ["amixer", "-c", card, "cset", "name=rt711 FU15 Gain Volume", str(RT711_MIC_BOOST_DEFAULT)]
-            )
-            rc, _, err = run_cmd(
-                ["amixer", "-c", card, "cset", "name=rt711 FU0F Capture Volume", str(RT711_MIC_CAPTURE_VOL)]
-            )
-        if rc != 0:
-            return {"ok": False, "error": err.strip() or "Failed to update rt711 gain"}
+        boost_val = "0" if mode == "line" else str(RT711_MIC_BOOST_DEFAULT)
+        cap_val = str(RT711_LINE_CAPTURE_VOL if mode == "line" else RT711_MIC_CAPTURE_VOL)
+
+        rc_boost, _, err_boost = run_cmd(
+            ["amixer", "-c", card, "cset", "name=rt711 FU15 Gain Volume", boost_val]
+        )
+        if rc_boost != 0:
+            return {"ok": False, "error": err_boost.strip() or "Failed to update rt711 boost gain"}
+
+        rc_vol, _, err_vol = run_cmd(
+            ["amixer", "-c", card, "cset", "name=rt711 FU0F Capture Volume", cap_val]
+        )
+        if rc_vol != 0:
+            return {"ok": False, "error": err_vol.strip() or "Failed to update rt711 capture volume"}
+
         return {"ok": True, "kind": "rt711-gain", "mode": mode}
 
     return {"ok": False, "error": "This input does not support Mic / Line switching"}
