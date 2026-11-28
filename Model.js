@@ -284,6 +284,78 @@ function parseBoolSetting(value, fallback) {
   return !!fallback
 }
 
+function parseSourceMeta(raw) {
+  var text = String(raw || "").trim()
+  if (!text || text.length > 1048576) return {}
+  try {
+    var parsed = JSON.parse(text)
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {}
+    return parsed
+  } catch (e) {
+    return {}
+  }
+}
+
+function parseActionResult(raw) {
+  var text = String(raw || "").trim()
+  if (!text || text.length > 65536) return { ok: false, error: "Empty response" }
+  try {
+    var parsed = JSON.parse(text)
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+      return { ok: false, error: "Invalid response" }
+    return parsed
+  } catch (e) {
+    return { ok: false, error: "Malformed response" }
+  }
+}
+
+function sourceMetaFor(metaMap, node) {
+  if (!metaMap || !node || !node.name) return null
+  var entry = metaMap[String(node.name)]
+  return entry && typeof entry === "object" ? entry : null
+}
+
+function isSourceUnavailable(availability, metaMap, node) {
+  if (!node || !node.name) return false
+  var name = String(node.name)
+  if (availability && availability[name] === false) return true
+  var meta = sourceMetaFor(metaMap, node)
+  return !!(meta && meta.available === false)
+}
+
+function canForceEnableSource(metaMap, node) {
+  var meta = sourceMetaFor(metaMap, node)
+  return !!(meta && meta.canForceEnable === true)
+}
+
+function hasLineInSwitch(metaMap, node) {
+  var meta = sourceMetaFor(metaMap, node)
+  return !!(meta && (meta.lineInKind === "rt711-gain" || meta.lineInKind === "port"))
+}
+
+function isLineInActive(metaMap, node) {
+  var meta = sourceMetaFor(metaMap, node)
+  return !!(meta && meta.lineInActive === true)
+}
+
+function enableTooltip(meta) {
+  if (!meta) return "Force-enable input"
+  if (meta.forceEnableKind === "rt711-headset")
+    return "Set codec to Headset mode so this jack input can be selected"
+  if (meta.forceEnableKind === "pro-audio")
+    return "Switch card to Pro Audio profile to expose unplugged inputs"
+  return "Force-enable input"
+}
+
+function lineInTooltip(meta) {
+  if (!meta) return "Switch between Microphone and Line In"
+  if (meta.lineInKind === "rt711-gain")
+    return "Mic (+25.5 dB) / Line (0 dB boost & capture gain)"
+  if (meta.lineInKind === "port")
+    return "Switch input port between Microphone and Line In"
+  return "Switch between Microphone and Line In"
+}
+
 // A device whose ports are all unplugged, like a headset microphone with nothing
 // in the jack, stays out of the list unless includeUnavailable is true.
 // The current device always stays, first.
@@ -325,6 +397,15 @@ if (typeof module !== "undefined") {
     streamRepresentsPlayer: streamRepresentsPlayer,
     isUntypedSource: isUntypedSource,
     parseBoolSetting: parseBoolSetting,
+    parseSourceMeta: parseSourceMeta,
+    parseActionResult: parseActionResult,
+    sourceMetaFor: sourceMetaFor,
+    isSourceUnavailable: isSourceUnavailable,
+    canForceEnableSource: canForceEnableSource,
+    hasLineInSwitch: hasLineInSwitch,
+    isLineInActive: isLineInActive,
+    enableTooltip: enableTooltip,
+    lineInTooltip: lineInTooltip,
     availableDevices: availableDevices
   }
 }

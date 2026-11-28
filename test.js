@@ -56,7 +56,41 @@ assert.equal(
   false
 )
 
-// Markup-shaped device descriptions must never render as rich text: every Text element uses PlainText.
+// Source metadata & action result parsing.
+assert.deepEqual(audio.parseSourceMeta(''), {})
+assert.deepEqual(audio.parseSourceMeta('not-json'), {})
+assert.deepEqual(audio.parseSourceMeta('[]'), {})
+
+const metaMap = audio.parseSourceMeta(JSON.stringify({
+  'alsa_input.headset': {
+    available: false,
+    canForceEnable: true,
+    forceEnableKind: 'rt711-headset',
+    lineInKind: 'rt711-gain',
+    lineInActive: true
+  },
+  'alsa_input.analog': {
+    available: true,
+    canForceEnable: true,
+    forceEnableKind: 'pro-audio',
+    lineInKind: 'port',
+    lineInActive: false
+  }
+}))
+
+assert.equal(audio.isSourceUnavailable({}, metaMap, headset), true)
+assert.equal(audio.canForceEnableSource(metaMap, headset), true)
+assert.equal(audio.hasLineInSwitch(metaMap, headset), true)
+assert.equal(audio.isLineInActive(metaMap, headset), true)
+assert.match(audio.enableTooltip(metaMap['alsa_input.headset']), /Headset mode/)
+assert.match(audio.enableTooltip(metaMap['alsa_input.analog']), /Pro Audio/)
+assert.match(audio.lineInTooltip(metaMap['alsa_input.headset']), /0 dB/)
+assert.match(audio.lineInTooltip(metaMap['alsa_input.analog']), /port/i)
+
+assert.deepEqual(audio.parseActionResult('{"ok":true,"replugNeeded":true}'), { ok: true, replugNeeded: true })
+assert.equal(audio.parseActionResult('bad').ok, false)
+
+// UI safety & motion checks on Panel.qml.
 const panelQml = fs.readFileSync(path.join(__dirname, 'Panel.qml'), 'utf8')
 const textBlocks = panelQml.match(/\bText\s*\{[\s\S]*?\n\s*\}/g) || []
 assert.ok(textBlocks.length > 0, 'Panel.qml should contain Text elements')
@@ -66,5 +100,7 @@ for (const block of textBlocks) {
     'Every Text element in Panel.qml must set textFormat: Text.PlainText:\n' + block
   )
 }
+const bareDurations = panelQml.match(/\bduration:\s*\d+/g) || []
+assert.deepEqual(bareDurations, [], 'Animations must use Style.duration(...) instead of bare numbers')
 
 console.log('All audio-all-inputs tests passed.')

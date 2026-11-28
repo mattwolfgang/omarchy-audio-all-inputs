@@ -73,6 +73,11 @@ Panel {
 
   property var sinkAvailability: ({})
   property var sourceAvailability: ({})
+  property var sourceMeta: ({})
+  property string inputActionHint: ""
+  property string inputActionHintSource: ""
+  property string pendingActionSource: ""
+  readonly property string inputCtlScript: decodeURIComponent(String(Qt.resolvedUrl("audio-input-ctl.py")).replace(/^file:\/\//, ""))
 
   // Identify true playback streams without reading node.properties here:
   // PwNode.properties is invalid until the node is bound, and reading it while
@@ -351,7 +356,14 @@ Panel {
     if (focusSection === "input") {
       if (selectedIndex === -1) { toggleInputMute(); return }
       var src = nodeFor(displayAudioSources[selectedIndex])
-      if (src) setDefaultSource(src)
+      if (src) {
+        if (Model.isSourceUnavailable(sourceAvailability, sourceMeta, src)
+            && Model.canForceEnableSource(sourceMeta, src)) {
+          forceEnableSource(src)
+        } else {
+          setDefaultSource(src)
+        }
+      }
       return
     }
     if (focusSection === "streams" && selectedIndex >= 0) {
@@ -368,6 +380,8 @@ Panel {
       cursorActive = false
       Qt.callLater(resetScroll)
     } else {
+      inputActionHint = ""
+      inputActionHintSource = ""
       clearDisplayAudioModels()
     }
   }
@@ -559,6 +573,38 @@ Panel {
     }
   }
 
+  function refreshSourceInspection() {
+    if (!sourceAvailabilityProc.running) sourceAvailabilityProc.running = true
+    if (!sourceMetaProc.running) sourceMetaProc.running = true
+  }
+
+  function forceEnableSource(node) {
+    if (!node || !node.name) return
+    var name = String(node.name)
+    pendingActionSource = name
+    inputActionHint = ""
+    inputActionHintSource = ""
+    inputActionProc.running = false
+    inputActionProc.command = ["python3", root.inputCtlScript, "enable", name]
+    inputActionProc.running = true
+  }
+
+  function setSourceInputMode(node, mode) {
+    if (!node || !node.name) return
+    if (mode !== "mic" && mode !== "line") return
+    var name = String(node.name)
+    // Optimistically reflect the toggle while the helper applies it.
+    var nextMeta = Object.assign({}, root.sourceMeta)
+    if (nextMeta[name] && typeof nextMeta[name] === "object") {
+      nextMeta[name] = Object.assign({}, nextMeta[name], { lineInActive: mode === "line" })
+      root.sourceMeta = nextMeta
+    }
+    pendingActionSource = name
+    inputActionProc.running = false
+    inputActionProc.command = ["python3", root.inputCtlScript, "set-input-mode", name, mode]
+    inputActionProc.running = true
+  }
+
 
   function friendlyDeviceLabel(text) {
     return Model.friendlyDeviceLabel(text)
@@ -665,7 +711,52 @@ Panel {
     command: ["omarchy-audio-sink-availability", "sources"]
     stdout: StdioCollector {
       waitForEnd: true
-      onStreamFinished: root.sourceAvailability = Model.parseSinkAvailability(text)
+      onStreamFinished: {
+        root.sourceAvailability = Model.parseSinkAvailability(text)
+        if (root.inputActionHintSource !== "" && root.sourceAvailability[root.inputActionHintSource] === true) {
+          root.inputActionHint = ""
+          root.inputActionHintSource = ""
+        }
+      }
+    }
+  }
+
+  Process {
+    id: sourceMetaProc
+    command: ["python3", root.inputCtlScript, "inspect"]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        root.sourceMeta = Model.parseSourceMeta(text)
+        if (root.inputActionHintSource !== "") {
+          var meta = root.sourceMeta[root.inputActionHintSource]
+          if (meta && meta.available === true) {
+            root.inputActionHint = ""
+            root.inputActionHintSource = ""
+          }
+        }
+      }
+    }
+  }
+
+  Process {
+    id: inputActionProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        var res = Model.parseActionResult(text)
+        if (res.replugNeeded && res.message) {
+          root.inputActionHint = String(res.message)
+          root.inputActionHintSource = root.pendingActionSource
+        } else if (!res.ok && res.error) {
+          root.inputActionHint = String(res.error)
+          root.inputActionHintSource = root.pendingActionSource
+        } else {
+          root.inputActionHint = ""
+          root.inputActionHintSource = ""
+        }
+        root.refreshSourceInspection()
+      }
     }
   }
 
@@ -694,6 +785,7 @@ Panel {
     onTriggered: {
       if (!sinkAvailabilityProc.running) sinkAvailabilityProc.running = true
       if (!sourceAvailabilityProc.running) sourceAvailabilityProc.running = true
+      if (!sourceMetaProc.running) sourceMetaProc.running = true
     }
   }
 
@@ -1066,6 +1158,18 @@ Panel {
                 rowIndex: index
               }
             }
+
+            Text {
+              visible: root.inputActionHint !== ""
+              textFormat: Text.PlainText
+              text: root.inputActionHint
+              color: Qt.darker(root.bar.foreground, 1.35)
+              font.family: root.bar.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.Wrap
+              width: parent.width - Style.space(12)
+              x: Style.space(6)
+            }
           }
 
           // ---- Per-app streams ----
@@ -1174,46 +1278,19 @@ Panel {
     required property int rowIndex
 
     readonly property bool isActive: root.source && node && root.source.id === node.id
+    readonly property var meta: Model.sourceMetaFor(root.sourceMeta, node)
+    readonly property bool isUnavailable: Model.isSourceUnavailable(root.sourceAvailability, root.sourceMeta, node)
+    readonly property bool canForceEnable: Model.canForceEnableSource(root.sourceMeta, node)
+    readonly property bool hasLineInSwitch: Model.hasLineInSwitch(root.sourceMeta, node)
+    readonly property bool lineInActive: Model.isLineInActive(root.sourceMeta, node)
+
     hasCursor: root.cursorActive && root.focusSection === "input" && root.selectedIndex === rowIndex
     onHasCursorChanged: if (hasCursor) root.ensureCursorVisible(sourceRow)
     current: isActive
     foreground: root.bar.foreground
     fill: root.hoverFill
     currentFill: root.selectedFill
-    implicitHeight: sourceInner.implicitHeight + Style.spacing.xl
-
-    Row {
-      id: sourceInner
-      anchors.left: parent.left
-      anchors.right: parent.right
-      anchors.verticalCenter: parent.verticalCenter
-      anchors.leftMargin: Style.space(6)
-      anchors.rightMargin: Style.space(6)
-      spacing: Style.space(8)
-
-      Text {
-        textFormat: Text.PlainText
-        text: root.sourceGlyph(sourceRow.node)
-        color: root.bar.foreground
-        font.family: root.bar.fontFamily
-        font.pixelSize: Style.font.title
-        width: Style.space(22)
-        horizontalAlignment: Text.AlignHCenter
-        anchors.verticalCenter: parent.verticalCenter
-      }
-
-      Text {
-        textFormat: Text.PlainText
-        text: root.nodeLabel(sourceRow.node)
-        color: root.bar.foreground
-        font.family: root.bar.fontFamily
-        font.pixelSize: Style.font.body
-        font.bold: sourceRow.isActive
-        elide: Text.ElideRight
-        width: parent.width - Style.space(22) - Style.space(8)
-        anchors.verticalCenter: parent.verticalCenter
-      }
-    }
+    implicitHeight: Math.max(sourceInner.implicitHeight, trailingControls.implicitHeight) + Style.spacing.xl
 
     MouseArea {
       anchors.fill: parent
@@ -1224,7 +1301,209 @@ Panel {
         root.focusSection = "input"
         root.selectedIndex = sourceRow.rowIndex
       }
-      onClicked: root.setDefaultSource(sourceRow.node)
+      onClicked: {
+        if (sourceRow.isUnavailable && sourceRow.canForceEnable)
+          root.forceEnableSource(sourceRow.node)
+        else
+          root.setDefaultSource(sourceRow.node)
+      }
+    }
+
+    Item {
+      id: sourceInner
+      anchors.left: parent.left
+      anchors.right: trailingControls.visible ? trailingControls.left : parent.right
+      anchors.verticalCenter: parent.verticalCenter
+      anchors.leftMargin: Style.space(6)
+      anchors.rightMargin: Style.space(6)
+      implicitHeight: Math.max(sourceGlyphText.implicitHeight, sourceLabelText.implicitHeight)
+
+      Text {
+        id: sourceGlyphText
+        textFormat: Text.PlainText
+        text: root.sourceGlyph(sourceRow.node)
+        color: root.bar.foreground
+        opacity: sourceRow.isUnavailable ? 0.55 : 1.0
+        font.family: root.bar.fontFamily
+        font.pixelSize: Style.font.title
+        width: Style.space(22)
+        horizontalAlignment: Text.AlignHCenter
+        anchors.left: parent.left
+        anchors.verticalCenter: parent.verticalCenter
+      }
+
+      Text {
+        id: sourceLabelText
+        textFormat: Text.PlainText
+        text: root.nodeLabel(sourceRow.node)
+        color: root.bar.foreground
+        opacity: sourceRow.isUnavailable ? 0.65 : 1.0
+        font.family: root.bar.fontFamily
+        font.pixelSize: Style.font.body
+        font.bold: sourceRow.isActive
+        elide: Text.ElideRight
+        anchors.left: sourceGlyphText.right
+        anchors.leftMargin: Style.space(8)
+        anchors.right: parent.right
+        anchors.verticalCenter: parent.verticalCenter
+      }
+    }
+
+    Row {
+      id: trailingControls
+      visible: sourceRow.isUnavailable || sourceRow.hasLineInSwitch
+      anchors.right: parent.right
+      anchors.rightMargin: Style.space(6)
+      anchors.verticalCenter: parent.verticalCenter
+      spacing: Style.space(4)
+
+      Rectangle {
+        visible: sourceRow.isUnavailable
+        radius: Style.space(4)
+        color: Util.alpha(root.bar.foreground, 0.10)
+        implicitWidth: unpluggedLabel.implicitWidth + Style.space(10)
+        implicitHeight: unpluggedLabel.implicitHeight + Style.space(4)
+        anchors.verticalCenter: parent.verticalCenter
+
+        Text {
+          id: unpluggedLabel
+          textFormat: Text.PlainText
+          text: "Unplugged"
+          color: Qt.darker(root.bar.foreground, 1.3)
+          font.family: root.bar.fontFamily
+          font.pixelSize: Style.font.caption
+          anchors.centerIn: parent
+        }
+      }
+
+      Rectangle {
+        id: enablePill
+        visible: sourceRow.isUnavailable && sourceRow.canForceEnable
+        radius: Style.space(4)
+        color: enableMouse.containsMouse
+          ? Util.alpha(root.bar.foreground, 0.24)
+          : Util.alpha(root.bar.foreground, 0.14)
+        border.width: 1
+        border.color: Util.alpha(root.bar.foreground, 0.25)
+        implicitWidth: enableLabel.implicitWidth + Style.space(10)
+        implicitHeight: enableLabel.implicitHeight + Style.space(4)
+        anchors.verticalCenter: parent.verticalCenter
+
+        Behavior on color { ColorAnimation { duration: Style.duration(120) } }
+
+        Text {
+          id: enableLabel
+          textFormat: Text.PlainText
+          text: "Enable"
+          color: root.bar.foreground
+          font.family: root.bar.fontFamily
+          font.pixelSize: Style.font.caption
+          font.bold: true
+          anchors.centerIn: parent
+        }
+
+        MouseArea {
+          id: enableMouse
+          anchors.fill: parent
+          hoverEnabled: true
+          cursorShape: Qt.PointingHandCursor
+          onClicked: root.forceEnableSource(sourceRow.node)
+        }
+
+        PanelToolTip {
+          visible: enableMouse.containsMouse
+          text: Model.enableTooltip(sourceRow.meta)
+          fontFamily: root.bar.fontFamily
+        }
+      }
+
+      Rectangle {
+        id: modeSwitch
+        visible: sourceRow.hasLineInSwitch
+        radius: Style.space(4)
+        color: Util.alpha(root.bar.foreground, 0.08)
+        border.width: 1
+        border.color: Util.alpha(root.bar.foreground, 0.18)
+        implicitWidth: modeRow.implicitWidth + Style.space(4)
+        implicitHeight: modeRow.implicitHeight + Style.space(4)
+        anchors.verticalCenter: parent.verticalCenter
+
+        Row {
+          id: modeRow
+          anchors.centerIn: parent
+          spacing: Style.space(2)
+
+          Rectangle {
+            id: micSegment
+            radius: Style.space(3)
+            color: !sourceRow.lineInActive
+              ? Util.alpha(root.bar.foreground, 0.24)
+              : (micMouse.containsMouse ? Util.alpha(root.bar.foreground, 0.10) : "transparent")
+            implicitWidth: micSegLabel.implicitWidth + Style.space(8)
+            implicitHeight: micSegLabel.implicitHeight + Style.space(2)
+
+            Behavior on color { ColorAnimation { duration: Style.duration(120) } }
+
+            Text {
+              id: micSegLabel
+              textFormat: Text.PlainText
+              text: "Mic"
+              color: root.bar.foreground
+              opacity: !sourceRow.lineInActive ? 1.0 : 0.65
+              font.family: root.bar.fontFamily
+              font.pixelSize: Style.font.caption
+              font.bold: !sourceRow.lineInActive
+              anchors.centerIn: parent
+            }
+
+            MouseArea {
+              id: micMouse
+              anchors.fill: parent
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.setSourceInputMode(sourceRow.node, "mic")
+            }
+          }
+
+          Rectangle {
+            id: lineSegment
+            radius: Style.space(3)
+            color: sourceRow.lineInActive
+              ? Util.alpha(root.bar.foreground, 0.24)
+              : (lineMouse.containsMouse ? Util.alpha(root.bar.foreground, 0.10) : "transparent")
+            implicitWidth: lineSegLabel.implicitWidth + Style.space(8)
+            implicitHeight: lineSegLabel.implicitHeight + Style.space(2)
+
+            Behavior on color { ColorAnimation { duration: Style.duration(120) } }
+
+            Text {
+              id: lineSegLabel
+              textFormat: Text.PlainText
+              text: "Line"
+              color: root.bar.foreground
+              opacity: sourceRow.lineInActive ? 1.0 : 0.65
+              font.family: root.bar.fontFamily
+              font.pixelSize: Style.font.caption
+              font.bold: sourceRow.lineInActive
+              anchors.centerIn: parent
+            }
+
+            MouseArea {
+              id: lineMouse
+              anchors.fill: parent
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.setSourceInputMode(sourceRow.node, "line")
+            }
+          }
+        }
+
+        PanelToolTip {
+          visible: micMouse.containsMouse || lineMouse.containsMouse
+          text: Model.lineInTooltip(sourceRow.meta)
+          fontFamily: root.bar.fontFamily
+        }
+      }
     }
   }
 
