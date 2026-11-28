@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.mattwolfgang.audio-all-inputs",
+  "name": "Audio (All Inputs)",
+  "version": "1.0.0",
+  "author": "Matt Wolfgang",
+  "license": "MIT",
+  "description": "Omarchy audio panel that lists all audio inputs regardless of jack detection",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "Audio (All Inputs)",
+    "description": "Volume slider, output/input pickers with unplugged inputs shown, and per-app mixer",
+    "category": "Audio",
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "showUnavailableInputs": true,
+      "showUnavailableOutputs": false
+    },
+    "schema": [
+      {
+        "key": "showUnavailableInputs",
+        "type": "boolean",
+        "label": "Show unplugged inputs",
+        "description": "Keep all PipeWire audio inputs listed even when their jack reports unplugged",
+        "defaultValue": true
+      },
+      {
+        "key": "showUnavailableOutputs",
+        "type": "boolean",
+        "label": "Show unplugged outputs",
+        "description": "Keep all PipeWire audio outputs listed even when their jack reports unplugged",
+        "defaultValue": false
+      }
+    ]
+  },
+  "omarchy": {
+    "clonedFrom": "omarchy.audio"
+  }
+}
